@@ -13,6 +13,9 @@ locals {
   create_log_analytics = var.existing_log_analytics_workspace_id == null
   log_analytics_id     = coalesce(var.existing_log_analytics_workspace_id, one(azurerm_log_analytics_workspace.storage_logs[*].id))
 
+  # File access log categories, shared by the Log Analytics and SIEM diagnostic settings.
+  file_log_categories = ["StorageRead", "StorageWrite", "StorageDelete"]
+
   # Action group: create our own unless an existing action group ID was supplied.
   create_action_group = var.existing_action_group_id == null
   action_group_id     = coalesce(var.existing_action_group_id, one(azurerm_monitor_action_group.storage_security_alerts[*].id))
@@ -33,6 +36,9 @@ locals {
       retention_weekly  = { count = 4, weekdays = ["Sunday"] }
       retention_monthly = { count = 3, weekdays = ["Sunday"], weeks = ["First"] }
       retention_yearly  = { count = 3, weekdays = ["Sunday"], weeks = ["First"], months = ["January"] }
+
+      backup_tier                = "snapshot"
+      snapshot_retention_in_days = 0
     }
     vault = {
       storage_mode_type             = "ZoneRedundant"
@@ -67,7 +73,7 @@ resource "azurerm_storage_account" "default" {
   local_user_enabled               = false
   allow_nested_items_to_be_public  = false
   network_rules {
-    default_action             = "Deny"
+    default_action             = var.network_default_action
     bypass                     = ["AzureServices", "Logging", "Metrics"]
     virtual_network_subnet_ids = var.storage_account_subnet_ids
     ip_rules                   = var.ip_rules
@@ -125,9 +131,9 @@ data "azurerm_resource_group" "current" {
 resource "azurerm_private_endpoint" "default_storage_pe" {
   count = local.create_private_endpoint ? 1 : 0
 
-  custom_network_interface_name = "${var.az_files_storage_account_name}-privateendpoint-nic"
+  custom_network_interface_name = coalesce(var.private_endpoint.network_interface_name, "${var.az_files_storage_account_name}-privateendpoint-nic")
   location                      = var.az_files_storage_account_rg_location
-  name                          = "${var.az_files_storage_account_name}-privateendpoint"
+  name                          = coalesce(var.private_endpoint.name, "${var.az_files_storage_account_name}-privateendpoint")
   resource_group_name           = var.az_files_storage_account_rg_name
   subnet_id                     = var.private_endpoint.subnet_id
   tags                          = var.tags
@@ -137,7 +143,7 @@ resource "azurerm_private_endpoint" "default_storage_pe" {
   }
   private_service_connection {
     is_manual_connection           = false
-    name                           = "${var.az_files_storage_account_name}-privateendpoint"
+    name                           = coalesce(var.private_endpoint.connection_name, "${var.az_files_storage_account_name}-privateendpoint")
     private_connection_resource_id = azurerm_storage_account.default.id
     subresource_names              = ["file"]
   }
@@ -185,7 +191,9 @@ resource "azurerm_backup_policy_file_share" "daily_backup" {
   resource_group_name = local.vault_rg
   recovery_vault_name = local.vault_name
 
-  timezone = local.backup.policy.timezone
+  timezone                   = local.backup.policy.timezone
+  backup_tier                = local.backup.policy.backup_tier
+  snapshot_retention_in_days = local.backup.policy.snapshot_retention_in_days
 
   backup {
     frequency = local.backup.policy.frequency
@@ -223,6 +231,29 @@ resource "azurerm_log_analytics_workspace" "storage_logs" {
   tags                = var.tags
 }
 
+# File access logs: hot for log_analytics_retention_days, then archive up to 1 year.
+# Only on a workspace we created — a shared/BYO workspace's table belongs to its owner,
+# and several module instances setting the same table would fight over it.
+resource "azurerm_log_analytics_workspace_table" "storage_file_logs" {
+  count = local.create_log_analytics ? 1 : 0
+
+  workspace_id            = azurerm_log_analytics_workspace.storage_logs[0].id
+  name                    = "StorageFileLogs"
+  retention_in_days       = var.log_analytics_retention_days
+  total_retention_in_days = coalesce(var.log_analytics_total_retention_days, max(365, var.log_analytics_retention_days))
+}
+
+# Audit logs must survive the account they describe. Note: CanNotDelete does not block
+# data purge or table-retention changes; restrict Log Analytics Contributor for that.
+resource "azurerm_management_lock" "log_analytics_lock" {
+  count = var.enable_resource_locks && local.create_log_analytics ? 1 : 0
+
+  name       = "${var.az_files_storage_account_name}-logs-delete-lock"
+  scope      = azurerm_log_analytics_workspace.storage_logs[0].id
+  lock_level = "CanNotDelete"
+  notes      = "Prevents deletion of the workspace holding Azure Files access logs (1-year audit retention)"
+}
+
 # Enable diagnostic settings
 resource "azurerm_monitor_diagnostic_setting" "storage_account" {
   name                       = "${var.az_files_storage_account_name}-diagnostics"
@@ -241,17 +272,33 @@ resource "azurerm_monitor_diagnostic_setting" "file_service" {
   name                       = "${var.az_files_storage_account_name}-file-diagnostics"
   target_resource_id         = "${azurerm_storage_account.default.id}/fileServices/default"
   log_analytics_workspace_id = local.log_analytics_id
-  enabled_log {
-    category = "StorageRead"
-  }
-  enabled_log {
-    category = "StorageWrite"
-  }
-  enabled_log {
-    category = "StorageDelete"
+  dynamic "enabled_log" {
+    for_each = local.file_log_categories
+    content {
+      category = enabled_log.value
+    }
   }
   enabled_metric {
     category = "Transaction"
+  }
+}
+
+# Same file access logs streamed to CrowdStrike Next-Gen SIEM. A separate setting (not a
+# second destination on the one above) so SIEM onboarding never touches the system of record.
+resource "azurerm_monitor_diagnostic_setting" "file_service_siem" {
+  count = var.crowdstrike_eventhub != null ? 1 : 0
+
+  name                           = "${var.az_files_storage_account_name}-file-siem"
+  target_resource_id             = "${azurerm_storage_account.default.id}/fileServices/default"
+  eventhub_authorization_rule_id = var.crowdstrike_eventhub.authorization_rule_id
+  # Set explicitly: without it Azure creates one hub per log category.
+  eventhub_name = var.crowdstrike_eventhub.name
+
+  dynamic "enabled_log" {
+    for_each = local.file_log_categories
+    content {
+      category = enabled_log.value
+    }
   }
 }
 

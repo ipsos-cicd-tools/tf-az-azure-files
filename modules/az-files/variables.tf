@@ -36,10 +36,13 @@ variable "tags" {
 # ---- Private endpoint --------------------------------------------------------
 
 variable "private_endpoint" {
-  description = "Private endpoint configuration for the file sub-resource. Provide this object to create a private endpoint (recommended for production). Leave null (default) to reach the account via VNet service endpoints (storage_account_subnet_ids) or public access instead. Creation can be overridden with enable_private_endpoint."
+  description = "Private endpoint configuration for the file sub-resource. Provide this object to create a private endpoint (recommended for production). Leave null (default) to reach the account via VNet service endpoints (storage_account_subnet_ids) or public access instead. Creation can be overridden with enable_private_endpoint. The optional name, network_interface_name and connection_name default to '<account>-privateendpoint[-nic]'; set them only to adopt an existing endpoint whose names differ, since Azure cannot rename them in place (changing them forces replacement)."
   type = object({
-    subnet_id           = string
-    private_dns_zone_id = string
+    subnet_id              = string
+    private_dns_zone_id    = string
+    name                   = optional(string)
+    network_interface_name = optional(string)
+    connection_name        = optional(string)
   })
   default = null
 }
@@ -95,6 +98,9 @@ variable "backup" {
         weeks    = list(string)
         months   = list(string)
       }), { count = 3, weekdays = ["Sunday"], weeks = ["First"], months = ["January"] })
+      # Defaults match the provider's own, so existing policies see no diff.
+      backup_tier                = optional(string, "snapshot")
+      snapshot_retention_in_days = optional(number, 0)
     }), {})
     vault = optional(object({
       storage_mode_type             = optional(string, "ZoneRedundant")
@@ -112,6 +118,17 @@ variable "backup" {
   validation {
     condition     = var.backup == null || !var.backup.vault.cross_region_restore_enabled || var.backup.vault.storage_mode_type == "GeoRedundant"
     error_message = "backup.vault.cross_region_restore_enabled = true requires backup.vault.storage_mode_type = GeoRedundant."
+  }
+
+  validation {
+    condition     = var.backup == null || contains(["snapshot", "vault-standard"], var.backup.policy.backup_tier)
+    error_message = "backup.policy.backup_tier must be snapshot or vault-standard."
+  }
+
+  validation {
+    # Azure rejects vault-standard policies whose snapshot retention is not below the daily count.
+    condition     = var.backup == null || var.backup.policy.backup_tier != "vault-standard" || var.backup.policy.snapshot_retention_in_days < var.backup.policy.retention_daily.count
+    error_message = "With backup_tier = vault-standard, backup.policy.snapshot_retention_in_days must be less than retention_daily.count."
   }
 }
 
@@ -197,6 +214,16 @@ variable "shared_access_key_enabled" {
   default     = false
 }
 
+variable "network_default_action" {
+  description = "Default action of the storage account firewall when no IP/VNet rule matches. Keep Deny (default, ISO 27001 A.8.20). Allow exists only so accounts that are live on Allow can adopt the module without an outage; record it as a time-boxed exception."
+  type        = string
+  default     = "Deny"
+  validation {
+    condition     = contains(["Allow", "Deny"], var.network_default_action)
+    error_message = "network_default_action must be Allow or Deny."
+  }
+}
+
 variable "ip_rules" {
   description = "A list of public IP addresses/CIDRs allowed to access the storage account. Only applicable if public_network_access_enabled is true."
   type        = list(string)
@@ -279,12 +306,41 @@ variable "share_level_role_assignments" {
 ###############################################################################
 
 variable "log_analytics_retention_days" {
-  description = "Retention period in days for the Log Analytics Workspace (only used when the module creates its own workspace). ISO 27001 A.8.15 recommends at least 365 days for audit log retention."
+  description = "Interactive (hot, queryable) retention in days for the module-created Log Analytics Workspace and its StorageFileLogs table. Defaults to 90; older file access logs move to the archive tier until log_analytics_total_retention_days. Ignored when existing_log_analytics_workspace_id is set."
   type        = number
-  default     = 365
+  default     = 90
   validation {
     condition     = var.log_analytics_retention_days >= 30 && var.log_analytics_retention_days <= 730
     error_message = "log_analytics_retention_days must be between 30 and 730."
+  }
+}
+
+variable "log_analytics_total_retention_days" {
+  description = "Total (hot + archive) retention in days for the StorageFileLogs table in the module-created workspace. null (default) = max(365, log_analytics_retention_days): the 1-year security/audit retention decision (ISO 27001 A.8.15). Capped at 365 (or the hot retention, if longer) for data minimisation: the logs hold user identities, client IPs and file paths. Ignored when existing_log_analytics_workspace_id is set; the workspace owner sets table retention then."
+  type        = number
+  default     = null
+  validation {
+    # Upper bound follows hot retention so 2.0.0 callers with 366-730 days hot still plan.
+    condition     = var.log_analytics_total_retention_days == null || (var.log_analytics_total_retention_days >= var.log_analytics_retention_days && var.log_analytics_total_retention_days <= max(365, var.log_analytics_retention_days))
+    error_message = "log_analytics_total_retention_days must be at least log_analytics_retention_days and at most max(365, log_analytics_retention_days)."
+  }
+}
+
+###############################################################################
+# SIEM streaming (CrowdStrike Next-Gen SIEM)
+###############################################################################
+
+variable "crowdstrike_eventhub" {
+  description = "Event Hub to stream file access logs (StorageRead/Write/Delete) to, for CrowdStrike Next-Gen SIEM. Leave null (default) for Log Analytics only. When set, a second diagnostic setting '<account>-file-siem' is created next to the Log Analytics one. The namespace MUST be in the same region as the storage account (Azure Monitor rule) but may be in another subscription. authorization_rule_id is a NAMESPACE-level rule (Microsoft.EventHub/namespaces/<ns>/authorizationRules/<rule>); hub-level rules are not accepted by diagnostic settings. Do not enable until privacy has signed off on sending these logs to CrowdStrike."
+  type = object({
+    authorization_rule_id = string
+    name                  = string
+  })
+  default = null
+
+  validation {
+    condition     = var.crowdstrike_eventhub == null || can(regex("(?i)/providers/Microsoft\\.EventHub/namespaces/[^/]+/authorizationRules/[^/]+$", var.crowdstrike_eventhub.authorization_rule_id))
+    error_message = "crowdstrike_eventhub.authorization_rule_id must be an Event Hub namespace authorization rule ID (.../Microsoft.EventHub/namespaces/<ns>/authorizationRules/<rule>)."
   }
 }
 
