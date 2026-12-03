@@ -84,10 +84,10 @@ resource "azurerm_storage_account" "default" {
       days = var.soft_delete_retention_days
     }
     smb {
-      versions                        = ["SMB3.0", "SMB3.1.1"]
-      authentication_types            = ["NTLMv2", "Kerberos"]
-      kerberos_ticket_encryption_type = ["AES-256"]
-      channel_encryption_type         = ["AES-128-GCM", "AES-256-GCM"]
+      versions                        = var.smb.versions
+      authentication_types            = var.smb.authentication_types
+      kerberos_ticket_encryption_type = var.smb.kerberos_ticket_encryption_type
+      channel_encryption_type         = var.smb.channel_encryption_type
       # multichannel_enabled            = true # `multichannel_enabled` isn't supported for Standard tier Storage accounts
     }
   }

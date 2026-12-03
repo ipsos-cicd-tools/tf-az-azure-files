@@ -214,6 +214,23 @@ variable "shared_access_key_enabled" {
   default     = false
 }
 
+variable "smb" {
+  description = "SMB protocol settings for the file service. Defaults are the hardened set (SMB 3.x, AES-256 Kerberos tickets, GCM channel encryption). Widen them only to adopt an account whose clients need it live, e.g. AES-128-CCM for SMB 3.0 clients (Windows 8 / Server 2012), and record that as an exception."
+  type = object({
+    versions                        = optional(list(string), ["SMB3.0", "SMB3.1.1"])
+    authentication_types            = optional(list(string), ["NTLMv2", "Kerberos"])
+    kerberos_ticket_encryption_type = optional(list(string), ["AES-256"])
+    channel_encryption_type         = optional(list(string), ["AES-128-GCM", "AES-256-GCM"])
+  })
+  default  = {}
+  nullable = false
+
+  validation {
+    condition     = alltrue([for v in var.smb.channel_encryption_type : contains(["AES-128-CCM", "AES-128-GCM", "AES-256-GCM"], v)])
+    error_message = "smb.channel_encryption_type values must be AES-128-CCM, AES-128-GCM or AES-256-GCM."
+  }
+}
+
 variable "network_default_action" {
   description = "Default action of the storage account firewall when no IP/VNet rule matches. Keep Deny (default, ISO 27001 A.8.20). Allow exists only so accounts that are live on Allow can adopt the module without an outage; record it as a time-boxed exception."
   type        = string
