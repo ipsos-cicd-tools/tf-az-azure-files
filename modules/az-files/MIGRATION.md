@@ -1,3 +1,63 @@
+# Upgrading 2.0.x → 2.1.0 (log retention, log protection, SIEM streaming)
+
+2.1.0 is a minor release: there are no renamed or removed inputs. Re-run `terraform init -upgrade`,
+because the azurerm floor moves from 4.3.0 to **4.63.0** (still `< 5.0.0`).
+
+What a plan shows on a module-created Log Analytics workspace:
+
+| Change | Plan action | Why |
+|---|---|---|
+| Workspace `retention_in_days` 365 → **90** (new default) | update in place | 90 days queryable |
+| `azurerm_log_analytics_workspace_table.storage_file_logs` (StorageFileLogs, 90 hot / **365 total**) | create (updates an existing table, never creates or deletes one) | 1-year audit retention: data older than 90 days moves to archive instead of being deleted |
+| `azurerm_management_lock.log_analytics_lock` (CanNotDelete) | create, when `enable_resource_locks = true` | audit logs must survive the account |
+
+Other tables in the workspace (metrics, backup reports) follow the workspace's retention, so on a
+workspace that is at 365 today, their data older than 90 days is deleted. If you need 365 days hot,
+keep setting `log_analytics_retention_days = 365` explicitly; the total retention is then 365 as well.
+Callers with more than 365 days hot (up to 730) still plan: the total defaults to the hot value.
+
+File access logs already go to the resource-specific `StorageFileLogs` table (Azure Storage doesn't
+write to `AzureDiagnostics`; confirmed live on azpnaitfs02), so no destination-type change is needed.
+
+**Workspace already above 90 days with file logs in it:** the workspace and table updates run in one
+apply, and Terraform can't order the table first. To rule out losing older StorageFileLogs, apply
+once with `log_analytics_retention_days` pinned to the current value, then remove the pin.
+
+**Bring-your-own workspace** (`existing_log_analytics_workspace_id`): the module manages neither the
+table nor the lock. The workspace owner must set StorageFileLogs to 90 hot / 365 total and lock it.
+
+**Log tamper protection is partial.** CanNotDelete stops the workspace being deleted. It does not
+stop a data purge or a retention change, and archive is not WORM storage. Limit who has Log
+Analytics Contributor (or `Microsoft.OperationalInsights/workspaces/purge/action`) on these workspaces.
+
+New optional inputs, all defaulting to 2.0.0 behaviour:
+
+```hcl
+# Stream file access logs to CrowdStrike Next-Gen SIEM (second diagnostic setting
+# "<account>-file-siem"). Namespace-level rule; the namespace must be in the account's region.
+crowdstrike_eventhub = {
+  authorization_rule_id = "/subscriptions/.../providers/Microsoft.EventHub/namespaces/<ns>/authorizationRules/<rule>"
+  name                  = "<hub>"
+}
+
+# Adopt an account that is live on Allow without an outage (time-boxed exception; default Deny).
+network_default_action = "Allow"
+
+# Adopt an existing private endpoint whose names differ (Azure can't rename these in place).
+private_endpoint = {
+  subnet_id              = "..."
+  private_dns_zone_id    = "..."
+  name                   = "<existing-pe-name>"
+  network_interface_name = "<existing-nic-name>"
+  connection_name        = "<existing-connection-name>"
+}
+
+# Match an existing vault-tier backup policy.
+backup = { policy = { backup_tier = "vault-standard", snapshot_retention_in_days = 7 } }
+```
+
+---
+
 # Migration guide — az-files v1 → v2 (conditional resources + bring-your-own)
 
 **This is a breaking (major) release.** The module now creates optional resources based on
