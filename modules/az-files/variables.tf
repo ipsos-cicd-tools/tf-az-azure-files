@@ -231,6 +231,16 @@ variable "smb" {
   }
 }
 
+variable "network_bypass" {
+  description = "Traffic allowed through the storage firewall regardless of rules. Default keeps Azure services plus storage Logging/Metrics. Narrow only to adopt an account that is live with less; any of AzureServices, Logging, Metrics, None."
+  type        = list(string)
+  default     = ["AzureServices", "Logging", "Metrics"]
+  validation {
+    condition     = alltrue([for b in var.network_bypass : contains(["AzureServices", "Logging", "Metrics", "None"], b)])
+    error_message = "network_bypass values must be AzureServices, Logging, Metrics or None."
+  }
+}
+
 variable "network_default_action" {
   description = "Default action of the storage account firewall when no IP/VNet rule matches. Keep Deny (default, ISO 27001 A.8.20). Allow exists only so accounts that are live on Allow can adopt the module without an outage; record it as a time-boxed exception."
   type        = string
@@ -332,6 +342,12 @@ variable "log_analytics_retention_days" {
   }
 }
 
+variable "log_analytics_workspace_name" {
+  description = "Name of the module-created Log Analytics Workspace. null (default) = '<account>-logs'. Set it only to adopt (import) an existing per-account workspace with a different name, so the module manages its retention, StorageFileLogs table and lock. Changing it on an existing workspace forces replacement."
+  type        = string
+  default     = null
+}
+
 variable "log_analytics_total_retention_days" {
   description = "Total (hot + archive) retention in days for the StorageFileLogs table in the module-created workspace. null (default) = max(365, log_analytics_retention_days): the 1-year security/audit retention decision (ISO 27001 A.8.15). Capped at 365 (or the hot retention, if longer) for data minimisation: the logs hold user identities, client IPs and file paths. Ignored when existing_log_analytics_workspace_id is set; the workspace owner sets table retention then."
   type        = number
@@ -379,12 +395,18 @@ variable "alert_threshold_auth_failures" {
   default     = 20
 }
 
+variable "malware_scanning_on_upload_enabled" {
+  description = "Whether Defender for Storage scans uploads for malware on this account. Keep true (default, ISO 27001 A.8.7). false exists only to adopt an account that is live without it; record it as an exception, since turning it on adds Defender scanning cost."
+  type        = bool
+  default     = true
+}
+
 variable "malware_scanning_cap_gb_per_month" {
-  description = "Monthly cap in GB for Defender for Storage malware scanning on upload. Set to 0 for unlimited (ISO 27001 A.8.12)."
+  description = "Monthly cap in GB for Defender for Storage malware scanning on upload. Set to -1 for no cap, which is the provider's convention (ISO 27001 A.8.12)."
   type        = number
   default     = 5000
   validation {
-    condition     = var.malware_scanning_cap_gb_per_month >= 0
-    error_message = "malware_scanning_cap_gb_per_month must be 0 (unlimited) or a positive number."
+    condition     = var.malware_scanning_cap_gb_per_month == -1 || var.malware_scanning_cap_gb_per_month > 0
+    error_message = "malware_scanning_cap_gb_per_month must be -1 (no cap) or a positive number."
   }
 }

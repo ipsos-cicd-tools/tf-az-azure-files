@@ -1,8 +1,7 @@
 terraform {
-  # >= 1.9.0 required: input variable validation blocks reference other variables
-  # (e.g. subnet_id/private_dns_zone_id presence vs enable_* overrides), which
-  # Terraform only supports from 1.9.0 onward.
-  required_version = ">=1.9.0"
+  # >= 1.12.0 required: cross-variable validation blocks (1.9+) plus the nested
+  # optional-object defaults used in var.backup fail validate on 1.9.x in practice.
+  required_version = ">= 1.12.0"
 
   required_providers {
     azurerm = {
