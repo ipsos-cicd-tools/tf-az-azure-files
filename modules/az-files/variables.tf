@@ -395,6 +395,12 @@ variable "alert_threshold_auth_failures" {
   default     = 20
 }
 
+variable "default_to_oauth_authentication" {
+  description = "Whether the storage account defaults to OAuth (Entra ID) for unauthenticated requests instead of shared keys. Keep true where the account is already configured this way (better security: ISO 27001 A.8.5). Defaults to false (provider default) to avoid a plan diff for accounts where this was never set."
+  type        = bool
+  default     = false
+}
+
 variable "malware_scanning_on_upload_enabled" {
   description = "Whether Defender for Storage scans uploads for malware on this account. Keep true (default, ISO 27001 A.8.7). false exists only to adopt an account that is live without it; record it as an exception, since turning it on adds Defender scanning cost."
   type        = bool
