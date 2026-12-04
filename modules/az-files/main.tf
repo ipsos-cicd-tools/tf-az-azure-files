@@ -74,7 +74,7 @@ resource "azurerm_storage_account" "default" {
   allow_nested_items_to_be_public  = false
   network_rules {
     default_action             = var.network_default_action
-    bypass                     = ["AzureServices", "Logging", "Metrics"]
+    bypass                     = var.network_bypass
     virtual_network_subnet_ids = var.storage_account_subnet_ids
     ip_rules                   = var.ip_rules
   }
@@ -223,7 +223,7 @@ resource "azurerm_backup_policy_file_share" "daily_backup" {
 resource "azurerm_log_analytics_workspace" "storage_logs" {
   count = local.create_log_analytics ? 1 : 0
 
-  name                = "${var.az_files_storage_account_name}-logs"
+  name                = coalesce(var.log_analytics_workspace_name, "${var.az_files_storage_account_name}-logs")
   location            = var.az_files_storage_account_rg_location
   resource_group_name = var.az_files_storage_account_rg_name
   sku                 = "PerGB2018"
@@ -310,7 +310,9 @@ resource "azurerm_security_center_subscription_pricing" "defender_storage" {
   tier          = "Standard"
   resource_type = "StorageAccounts"
   lifecycle {
-    ignore_changes = [subplan]
+    # Extensions (malware scanning, sensitive data discovery) are set subscription-wide by
+    # Defender/Azure Policy; the module doesn't manage them, so it must not strip them.
+    ignore_changes = [subplan, extension]
   }
 }
 
@@ -319,7 +321,7 @@ resource "azurerm_security_center_storage_defender" "default" {
   storage_account_id = azurerm_storage_account.default.id
 
   # Configure malware scanning
-  malware_scanning_on_upload_enabled          = true
+  malware_scanning_on_upload_enabled          = var.malware_scanning_on_upload_enabled
   malware_scanning_on_upload_cap_gb_per_month = var.malware_scanning_cap_gb_per_month
 
   # Configure sensitive data discovery
