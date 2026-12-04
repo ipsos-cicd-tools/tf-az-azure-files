@@ -30,6 +30,10 @@ table nor the lock. The workspace owner must set StorageFileLogs to 90 hot / 365
 stop a data purge or a retention change, and archive is not WORM storage. Limit who has Log
 Analytics Contributor (or `Microsoft.OperationalInsights/workspaces/purge/action`) on these workspaces.
 
+The Terraform minimum version also moves: `required_version` is now `>= 1.12.0`
+(was `>= 1.9.0`). Repos whose `required_version` is pinned below `1.12` must raise it,
+and their CI `TF_VERSION` variable must be updated to match.
+
 New optional inputs, all defaulting to 2.0.0 behaviour:
 
 ```hcl
@@ -43,6 +47,10 @@ crowdstrike_eventhub = {
 # Adopt an account that is live on Allow without an outage (time-boxed exception; default Deny).
 network_default_action = "Allow"
 
+# Adopt an account whose live bypass list differs from the module default
+# (AzureServices + Logging + Metrics). Pin the live value to avoid a plan diff.
+network_bypass = ["AzureServices"]   # example: live value is AzureServices only
+
 # Adopt an existing private endpoint whose names differ (Azure can't rename these in place).
 private_endpoint = {
   subnet_id              = "..."
@@ -54,7 +62,20 @@ private_endpoint = {
 
 # Match an existing vault-tier backup policy.
 backup = { policy = { backup_tier = "vault-standard", snapshot_retention_in_days = 7 } }
+
+# Adopt an existing per-account workspace with a name that differs from "<account>-logs".
+log_analytics_workspace_name = "<existing-workspace-name>"
+
+# Adopt an account where malware scanning is off (adds Defender cost when turned on;
+# record as a time-boxed exception and plan to enable it).
+malware_scanning_on_upload_enabled = false
 ```
+
+**Existing backup policies cannot be imported.** The module always creates its own policy
+(named `<account>-backup-policy`) with daily/weekly/monthly/yearly retention. If a
+hand-managed policy already protects file shares on the account, leave `backup = null`
+(default) so the module skips the vault and policy entirely, and manage the existing
+policy and protected items outside Terraform until they can be migrated.
 
 ---
 
